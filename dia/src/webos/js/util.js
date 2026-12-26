@@ -2,7 +2,7 @@
 (function () {
     'use strict';
     var App = window.App = window.App || {};
-    App.VERSION = '1.9.0';
+    App.VERSION = '1.10.0';
     App.BASE = 'https://diafilmy.su/';
     App.SERVICE = 'luna://app.diafilmy.service/';
 
@@ -98,6 +98,36 @@
         });
     }
     App.luna = luna;
+
+    /**
+     * Вызов с подпиской: служба присылает несколько ответов (прогресс), последний — с done.
+     * Возвращает { promise, cancel }.
+     */
+    App.lunaSubscribe = function (method, params, onProgress) {
+        var bridge = null;
+        var promise = new Promise(function (resolve, reject) {
+            if (typeof window.PalmServiceBridge === 'undefined') { reject(new Error('NO_BRIDGE')); return; }
+            bridge = new window.PalmServiceBridge();
+            bridges.push(bridge);
+            var p = {};
+            Object.keys(params || {}).forEach(function (k) { p[k] = params[k]; });
+            p.subscribe = true;
+            function release() { var i = bridges.indexOf(bridge); if (i >= 0) bridges.splice(i, 1); }
+            bridge.onservicecallback = function (msg) {
+                var r;
+                try { r = JSON.parse(msg); } catch (e) { release(); reject(new Error('Плохой ответ службы')); return; }
+                if (r.returnValue === false) { release(); reject(new Error(r.errorText || 'Служба не ответила')); return; }
+                if (r.progress) { if (onProgress) onProgress(r.progress); return; }
+                release();
+                resolve(r);
+            };
+            bridge.call(App.SERVICE + method, JSON.stringify(p));
+        });
+        return {
+            promise: promise,
+            cancel: function () { try { if (bridge && bridge.cancel) bridge.cancel(); } catch (e) { /* ignore */ } }
+        };
+    };
 
     var htmlCache = {};
     var htmlOrder = [];

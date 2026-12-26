@@ -354,20 +354,19 @@
             var st = downloads[detail.id] = { title: detail.title, done: 0, total: detail.frames.length, error: null, cancelled: false };
             emitSaved();
             var names = [];
-            var i = 0;
-            function step() {
+            // Весь фильм одной командой: служба качает кадры по постоянному соединению, по два сразу,
+            // и присылает прогресс. Раньше каждый кадр был отдельным вызовом с паузой — это занимало минуты.
+            var sub = App.lunaSubscribe('saveFilm', { id: detail.id, frames: detail.frames }, function (pr) {
+                st.done = pr.done;
+                st.total = pr.total;
+                emitSaved();
+            });
+            st.cancelSub = sub.cancel;
+            sub.promise.then(function (r) {
+                if (r.blocked) { App.net.markBlocked(r.status, r.until); throw App.net.blockedError(); }
                 if (st.cancelled) throw new Error('cancelled');
-                if (i >= detail.frames.length) return Promise.resolve();
-                var n = i++;
-                return App.luna('saveFrame', { id: detail.id, n: n, url: detail.frames[n] }).then(function (r) {
-                    if (r.blocked) { App.net.markBlocked(r.status, r.until); throw App.net.blockedError(); }
-                    names.push(r.name);
-                    st.done = names.length;
-                    emitSaved();
-                    return step();
-                });
-            }
-            step().then(function () {
+                names = r.names || [];
+            }).then(function () {
                 return App.luna('commitFilm', {
                     film: { id: detail.id, title: detail.title, url: detail.url, frames: names, meta: detail.meta, year: detail.year }
                 });
@@ -382,7 +381,15 @@
             });
         },
 
-        cancel: function (id) { if (downloads[id]) { downloads[id].cancelled = true; delete downloads[id]; emitSaved(); } },
+        cancel: function (id) {
+            var d = downloads[id];
+            if (!d) return;
+            d.cancelled = true;
+            if (d.cancelSub) d.cancelSub();
+            App.luna('cancelSave', { id: id }).catch(function () {});
+            delete downloads[id];
+            emitSaved();
+        },
         dismissError: function (id) { delete downloads[id]; emitSaved(); },
 
         remove: function (id) {

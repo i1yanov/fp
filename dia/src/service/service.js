@@ -28,9 +28,16 @@ var CA_LIST = (function () {
 })();
 var CERT_ERRORS = ['UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'UNABLE_TO_GET_ISSUER_CERT',
     'SELF_SIGNED_CERT_IN_CHAIN', 'CERT_UNTRUSTED', 'DEPTH_ZERO_SELF_SIGNED_CERT'];
+// Одно постоянное соединение на все запросы: сертификаты разбираются один раз,
+// TLS-рукопожатие не повторяется на каждый кадр (на процессоре телевизора это секунды).
+var tls = require('tls');
+var SECURE_CONTEXT = null;
+try { SECURE_CONTEXT = CA_LIST ? tls.createSecureContext({ ca: CA_LIST }) : null; } catch (e) { SECURE_CONTEXT = null; }
+var HTTPS_AGENT = new https.Agent({ keepAlive: true, maxSockets: 3 });
+var HTTP_AGENT = new http.Agent({ keepAlive: true, maxSockets: 3 });
 var httpFallback = false; // сайт открыт только по http: включается сам, если https не проходит проверку
 
-var VERSION = '1.9.0';
+var VERSION = '1.10.0';
 var UA = 'DiafilmApp/' + VERSION + ' (webOS; viewer for diafilmy.su)';
 var HTML_GAP = 1500;
 var BINARY_GAP = 400;
@@ -158,7 +165,9 @@ function request(opts, cb, redirects) {
         path: u.path,
         method: opts.method || 'GET',
         headers: headers,
-        ca: lib === https ? CA_LIST : undefined
+        agent: lib === https ? HTTPS_AGENT : HTTP_AGENT,
+        secureContext: lib === https && SECURE_CONTEXT ? SECURE_CONTEXT : undefined,
+        ca: lib === https && !SECURE_CONTEXT ? CA_LIST : undefined
     }, function (res) {
         var status = res.statusCode;
         if (status >= 300 && status < 400 && res.headers.location && redirects < 5) {
@@ -440,4 +449,87 @@ service.register('readFrame', function (msg) {
     } catch (e) {
         msg.respond({ returnValue: false, errorText: 'Кадр не найден' });
     }
+});
+
+
+/**
+ * saveFilm { id, frames: [url, …], subscribe: true }
+ * Сохраняет весь фильм одной командой: два кадра одновременно по постоянному соединению.
+ * Прогресс приходит ответами подписки: { progress: {done, total} }, в конце — { done: true, names }.
+ */
+var activeSaves = {};
+service.register('saveFilm', function (msg) {
+    var p = msg.payload || {};
+    var id = safeId(p.id);
+    var urls = (p.frames || []).filter(function (u) { return /^https?:\/\/(www\.)?diafilmy\.su\//.test(u); });
+    if (!id || !urls.length) return msg.respond({ returnValue: false, errorText: 'Неверные параметры фильма' });
+    var s = getStorage();
+    if (!s) return noStorage(msg);
+    if (blockedUntil > Date.now()) return blockedReply(msg);
+
+    var tmp = path.join(s.dir, '.tmp_' + id);
+    try { rmrf(tmp); mkdirp(tmp); } catch (e) { return msg.respond({ returnValue: false, errorText: 'Не удалось создать папку: ' + (e.code || e.message) }); }
+    var job = activeSaves[id] = { cancelled: false };
+    var names = new Array(urls.length);
+    var next = 0, done = 0, running = 0, finished = false;
+    var PARALLEL = 2, GAP = 150;
+
+    function finish(err) {
+        if (finished) return;
+        finished = true;
+        delete activeSaves[id];
+        if (err) {
+            try { rmrf(tmp); } catch (e) { /* ignore */ }
+            if (err === 'blocked') return blockedReply(msg);
+            return msg.respond({ returnValue: false, errorText: err });
+        }
+        msg.respond({ returnValue: true, done: true, names: names, subscribed: false });
+    }
+    function startOne() {
+        if (finished) return;
+        if (job.cancelled) return finish('cancelled');
+        if (next >= urls.length) { if (running === 0) finish(null); return; }
+        if (blockedUntil > Date.now()) return finish('blocked');
+        var n = next++;
+        running++;
+        var url = urls[n];
+        var attempt = 0;
+        (function tryLoad() {
+            request({ url: url, method: 'GET', binary: true }, function (err, res) {
+                if (finished) return;
+                if (!err && BLOCK_CODES.indexOf(res.status) >= 0) {
+                    blockedUntil = Date.now() + DEFAULT_PAUSE; blockedCode = res.status;
+                    return finish('blocked');
+                }
+                if (err || res.status < 200 || res.status >= 300) {
+                    if (++attempt < 3) return setTimeout(tryLoad, 1000 * attempt);
+                    return finish(err ? String(err.message || err) : 'Кадр ' + (n + 1) + ' не загрузился (' + res.status + ')');
+                }
+                var ext = (/\.(jpe?g|png|gif|webp)(\?|$)/i.exec(url) || [null, 'jpg'])[1].toLowerCase();
+                var name = ('00' + (n + 1)).slice(-3) + '.' + ext;
+                try {
+                    fs.writeFileSync(path.join(tmp, name), res.body);
+                } catch (e) {
+                    var full = e && (e.code === 'ENOSPC' || e.code === 'EDQUOT');
+                    return finish(full ? 'Не хватает места на телевизоре' : 'Не удалось записать файл: ' + (e.code || e.message));
+                }
+                names[n] = name;
+                done++;
+                running--;
+                if (msg.isSubscription) msg.respond({ returnValue: true, subscribed: true, progress: { done: done, total: urls.length } });
+                setTimeout(startOne, GAP);
+            });
+        })();
+    }
+    for (var k = 0; k < PARALLEL; k++) setTimeout(startOne, k * GAP);
+}, function cancel(msg) {
+    // приложение отменило подписку — останавливаем загрузку
+    var id = safeId((msg.payload || {}).id);
+    if (id && activeSaves[id]) activeSaves[id].cancelled = true;
+});
+
+service.register('cancelSave', function (msg) {
+    var id = safeId((msg.payload || {}).id);
+    if (id && activeSaves[id]) activeSaves[id].cancelled = true;
+    msg.respond({ returnValue: true });
 });

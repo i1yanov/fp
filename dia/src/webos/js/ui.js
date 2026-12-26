@@ -105,7 +105,7 @@
 
     App.lazyImg = function (src) {
         var img = h('img.thumb', { alt: '' });
-        img.addEventListener('error', function () { img.style.visibility = 'hidden'; });
+        img.addEventListener('error', function () { if (img.src.indexOf('file:') !== 0) img.style.visibility = 'hidden'; });
         if (!src) return img;
         if (src.indexOf('blob:') === 0) { img.src = src; img.classList.add('loaded'); return img; }
         img.setAttribute('data-src', src);

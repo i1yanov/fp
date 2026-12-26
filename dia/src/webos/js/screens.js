@@ -494,7 +494,7 @@
             self.el.appendChild(h('div.topbar', {}, [
                 h('div', {}, [
                     h('div.page-title', { text: 'Сохранённое' }),
-                    h('div.page-sub', { text: list.length + ' шт. · ' + App.fmtSize(total) + ' в памяти телевизора' })
+                    h('div.page-sub', { text: list.length + ' шт. · ' + App.fmtSize(total) + ' в памяти телевизора' + storageText() })
                 ])
             ]));
             var body = h('div.content');
@@ -529,8 +529,9 @@
                 grid.appendChild(card);
                 App.saved.coverUrl(f).then(function (u) {
                     if (!u) return;
-                    urls.push(u);
                     var img = card.querySelector('img.thumb');
+                    img.style.visibility = '';
+                    App.saved.attachFallback(img, f, 0, function () { img.style.visibility = 'hidden'; });
                     img.src = u; img.classList.add('loaded');
                 });
             });
@@ -540,6 +541,15 @@
             App.fitAll(App.$$('.card-title', grid), 18);
             var el = key ? self.el.querySelector('[data-key="' + key + '"]') : null;
             if (el) App.focus.set(el, true); else if (App.router.top() === self) App.focus.first();
+        }
+
+        function storageText() {
+            var s = App.saved.storage();
+            if (!s) return '';
+            if (s.error) return ' · хранилище недоступно: ' + s.error;
+            var t = s.freeKb ? ' · свободно ' + App.fmtSize(s.freeKb * 1024) : '';
+            if (!s.persistent) t += ' · внимание: ' + (s.note || 'сохранённое пропадёт после выключения');
+            return t;
         }
 
         this.onKey = function (code, type) {

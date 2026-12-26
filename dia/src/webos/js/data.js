@@ -1,4 +1,4 @@
-/* Данные: категории, каталог (индекс категорий), годы выпуска, «Сохранённое» (IndexedDB). */
+/* Данные: категории, каталог (индекс категорий), годы выпуска, «Сохранённое» (файлы через фоновую службу). */
 (function () {
     'use strict';
     var App = window.App;
@@ -273,74 +273,79 @@
         set: function (id, n) { if (n > 0) App.store.set('lf_' + id, n); else App.store.del('lf_' + id); }
     };
 
-    // ---------- «Сохранённое» (IndexedDB) ----------
-    var dbPromise = null;
-    function db() {
-        if (!dbPromise) {
-            dbPromise = new Promise(function (resolve, reject) {
-                var req = indexedDB.open('diafilmy', 1);
-                req.onupgradeneeded = function () {
-                    var d = req.result;
-                    if (!d.objectStoreNames.contains('films')) d.createObjectStore('films', { keyPath: 'id' });
-                    if (!d.objectStoreNames.contains('frames')) d.createObjectStore('frames');
-                };
-                req.onsuccess = function () { resolve(req.result); };
-                req.onerror = function () { reject(req.error || new Error('IndexedDB недоступна')); };
-            });
-        }
-        return dbPromise;
-    }
-    function tx(stores, mode, fn) {
-        return db().then(function (d) {
-            return new Promise(function (resolve, reject) {
-                var t = d.transaction(stores, mode);
-                var result;
-                t.oncomplete = function () { resolve(result); };
-                t.onerror = function () { reject(t.error); };
-                t.onabort = function () { reject(t.error || new Error('Операция прервана')); };
-                result = fn(t);
-            });
-        });
-    }
-    function reqP(r) { return new Promise(function (res, rej) { r.onsuccess = function () { res(r.result); }; r.onerror = function () { rej(r.error); }; }); }
-
-    var savedList = [];
+    // ---------- «Сохранённое»: файлы на телевизоре через фоновую службу ----------
+    // IndexedDB в приложениях webOS, запущенных из файлов, не работает
+    // ("Internal error opening backing store for indexedDB.open"), поэтому кадры
+    // скачивает и хранит служба, а приложение показывает их как file://…
+    var savedList = App.store.get('saved_cache', []);
     var savedListeners = [];
-    var downloads = {}; // id -> {title, done, total, error, cancel}
+    var downloads = {}; // id -> {title, done, total, error, cancelled}
+    var storageInfo = null; // {dir, persistent, note, freeKb}
+    var dataUrlCache = {}; // "id/name" -> data: URL (если file:// недоступен)
 
     function emitSaved() { savedListeners.forEach(function (f) { f(); }); }
+    function setList(films, dir) {
+        savedList = (films || []).map(function (f) { f.dir = dir; return f; })
+            .sort(function (a, b) { return b.savedAt - a.savedAt; });
+        App.store.set('saved_cache', savedList);
+        emitSaved();
+    }
 
     App.saved = {
         list: function () { return savedList; },
         downloads: function () { return downloads; },
+        storage: function () { return storageInfo; },
         listen: function (fn) { savedListeners.push(fn); return function () { savedListeners = savedListeners.filter(function (x) { return x !== fn; }); }; },
         get: function (id) { for (var i = 0; i < savedList.length; i++) if (savedList[i].id === id) return savedList[i]; return null; },
 
         reload: function () {
-            return db().then(function (d) {
-                return reqP(d.transaction('films').objectStore('films').getAll());
-            }).then(function (list) {
-                savedList = (list || []).sort(function (a, b) { return b.savedAt - a.savedAt; });
+            return App.luna('listSaved', {}).then(function (r) {
+                storageInfo = { dir: r.dir, persistent: r.persistent, note: r.note, freeKb: storageInfo ? storageInfo.freeKb : null };
+                setList(r.films, r.dir);
+                App.luna('storage', {}).then(function (s) {
+                    storageInfo = { dir: s.dir, persistent: s.persistent, note: s.note, freeKb: s.freeKb };
+                    emitSaved();
+                }, function () {});
+                return savedList;
+            }, function (e) {
+                if (e.message !== 'NO_BRIDGE') storageInfo = { error: e.message };
                 emitSaved();
                 return savedList;
-            }).catch(function (e) { console.warn('saved.reload', e); return savedList; });
-        },
-
-        /** URL-ы кадров сохранённого фильма (object URL; освобождать через releaseUrls). */
-        frameUrls: function (film) {
-            return db().then(function (d) {
-                var store = d.transaction('frames').objectStore('frames');
-                return Promise.all(film.frames.map(function (k) { return reqP(store.get(k)); }));
-            }).then(function (blobs) {
-                return blobs.map(function (b) { return b ? URL.createObjectURL(b) : ''; });
             });
         },
-        releaseUrls: function (urls) { (urls || []).forEach(function (u) { if (u && u.indexOf('blob:') === 0) URL.revokeObjectURL(u); }); },
 
-        coverUrl: function (film) {
-            return db().then(function (d) {
-                return reqP(d.transaction('frames').objectStore('frames').get(film.frames[0]));
-            }).then(function (b) { return b ? URL.createObjectURL(b) : ''; });
+        /** Адрес кадра n сохранённого фильма. */
+        frameUrl: function (film, n) {
+            var name = film.frames[n];
+            var key = film.id + '/' + name;
+            if (dataUrlCache[key]) return dataUrlCache[key];
+            return 'file://' + film.dir + '/' + film.id + '/' + name;
+        },
+        frameUrls: function (film) {
+            return Promise.resolve(film.frames.map(function (x, n) { return App.saved.frameUrl(film, n); }));
+        },
+        coverUrl: function (film) { return Promise.resolve(film.frames.length ? App.saved.frameUrl(film, 0) : ''); },
+        releaseUrls: function () { /* файлы освобождать не нужно */ },
+
+        /** Запасной путь: кадр через службу как data: URL (если file:// картинке не открылся). */
+        readFrame: function (film, n) {
+            var name = film.frames[n];
+            var key = film.id + '/' + name;
+            if (dataUrlCache[key]) return Promise.resolve(dataUrlCache[key]);
+            return App.luna('readFrame', { id: film.id, name: name }).then(function (r) {
+                var url = 'data:' + r.contentType + ';base64,' + r.body;
+                dataUrlCache[key] = url;
+                return url;
+            });
+        },
+        /** Подключает к картинке запасной путь загрузки. */
+        attachFallback: function (img, film, n, onFail) {
+            var tried = false;
+            img.addEventListener('error', function () {
+                if (tried) { if (onFail) onFail(); return; }
+                tried = true;
+                App.saved.readFrame(film, n).then(function (u) { img.src = u; }, function () { if (onFail) onFail(); });
+            });
         },
 
         download: function (detail) {
@@ -348,41 +353,31 @@
             if (App.saved.get(detail.id) || !detail.frames.length) return;
             var st = downloads[detail.id] = { title: detail.title, done: 0, total: detail.frames.length, error: null, cancelled: false };
             emitSaved();
-            var keys = [];
-            var size = 0;
+            var names = [];
             var i = 0;
             function step() {
                 if (st.cancelled) throw new Error('cancelled');
                 if (i >= detail.frames.length) return Promise.resolve();
                 var n = i++;
-                var key = detail.id + ':' + n;
-                return App.net.blob(detail.frames[n]).then(function (blob) {
-                    size += blob.size;
-                    return tx(['frames'], 'readwrite', function (t) { t.objectStore('frames').put(blob, key); });
-                }).then(function () {
-                    keys.push(key);
-                    st.done = keys.length;
+                return App.luna('saveFrame', { id: detail.id, n: n, url: detail.frames[n] }).then(function (r) {
+                    if (r.blocked) { App.net.markBlocked(r.status, r.until); throw App.net.blockedError(); }
+                    names.push(r.name);
+                    st.done = names.length;
                     emitSaved();
                     return step();
                 });
             }
             step().then(function () {
-                var film = {
-                    id: detail.id, title: detail.title, url: detail.url, frames: keys,
-                    meta: detail.meta, year: detail.year, savedAt: Date.now(), sizeBytes: size
-                };
-                return tx(['films'], 'readwrite', function (t) { t.objectStore('films').put(film); });
+                return App.luna('commitFilm', {
+                    film: { id: detail.id, title: detail.title, url: detail.url, frames: names, meta: detail.meta, year: detail.year }
+                });
             }).then(function () {
                 delete downloads[detail.id];
                 return App.saved.reload();
             }).catch(function (e) {
-                // убираем уже записанные кадры
-                tx(['frames'], 'readwrite', function (t) { keys.forEach(function (k) { t.objectStore('frames').delete(k); }); }).catch(function () {});
-                if (st.cancelled) { delete downloads[detail.id]; }
-                else {
-                    var quota = e && (e.name === 'QuotaExceededError' || /quota/i.test(e.message || ''));
-                    st.error = quota ? 'Не хватает места на телевизоре' : (e.message || 'Ошибка загрузки');
-                }
+                App.luna('abortFilm', { id: detail.id }).catch(function () {});
+                if (st.cancelled) delete downloads[detail.id];
+                else st.error = e.message === 'NO_BRIDGE' ? 'Сохранение работает только на телевизоре' : (e.message || 'Ошибка загрузки');
                 emitSaved();
             });
         },
@@ -391,12 +386,10 @@
         dismissError: function (id) { delete downloads[id]; emitSaved(); },
 
         remove: function (id) {
-            var film = App.saved.get(id);
-            if (!film) return Promise.resolve();
-            return tx(['films', 'frames'], 'readwrite', function (t) {
-                t.objectStore('films').delete(id);
-                film.frames.forEach(function (k) { t.objectStore('frames').delete(k); });
-            }).then(function () { return App.saved.reload(); });
+            return App.luna('removeFilm', { id: id }).then(function () {
+                Object.keys(dataUrlCache).forEach(function (k) { if (k.indexOf(id + '/') === 0) delete dataUrlCache[k]; });
+                return App.saved.reload();
+            }, function (e) { App.toast(e.message || 'Не удалось удалить', 5000); });
         }
     };
 })();

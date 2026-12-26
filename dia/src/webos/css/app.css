@@ -36,7 +36,7 @@ html, body { margin: 0; padding: 0; width: 1920px; height: 1080px; overflow: hid
 
 /* ---------- Главная ---------- */
 .home-header { display: flex; align-items: center; margin-bottom: 24px; }
-.home-logo { width: 96px; height: 96px; border-radius: 22px; margin-right: 24px; }
+.home-logo { width: 96px; height: 96px; border-radius: 22px; margin-right: 24px; background: var(--red); }
 .home-title { font-family: Georgia, "Times New Roman", serif; font-size: 52px; font-weight: bold; color: var(--cream); }
 .home-sub { font-size: 24px; color: var(--muted); margin-top: 4px; }
 .banner { background: rgba(179,38,30,.9); color: var(--cream); font-size: 24px; padding: 16px 22px; border-radius: 10px; margin-bottom: 20px; line-height: 1.35; }

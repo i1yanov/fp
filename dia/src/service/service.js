@@ -30,7 +30,7 @@ var CERT_ERRORS = ['UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'UNABLE_TO_VERIFY_LEAF_S
     'SELF_SIGNED_CERT_IN_CHAIN', 'CERT_UNTRUSTED', 'DEPTH_ZERO_SELF_SIGNED_CERT'];
 var httpFallback = false; // сайт открыт только по http: включается сам, если https не проходит проверку
 
-var VERSION = '1.7.0';
+var VERSION = '1.8.0';
 var UA = 'DiafilmApp/' + VERSION + ' (webOS; viewer for diafilmy.su)';
 var HTML_GAP = 1500;
 var BINARY_GAP = 400;
@@ -242,4 +242,202 @@ service.register('clearBlock', function (msg) {
 /** Состояние: версия, пауза, длина очереди. */
 service.register('status', function (msg) {
     msg.respond({ returnValue: true, version: VERSION, blockedUntil: blockedUntil, queue: queue.length });
+});
+
+// =====================================================================
+// «Сохранённое»: кадры пишутся в файлы на телевизоре.
+// (IndexedDB в приложениях webOS, запущенных из файлов, не работает:
+//  "Internal error opening backing store for indexedDB.open".)
+// =====================================================================
+
+var STORAGE_CANDIDATES = [
+    { dir: '/media/internal/diafilmy', persistent: true },
+    { dir: '/var/lib/webosbrew/diafilmy', persistent: true },
+    { dir: '/media/developer/diafilmy', persistent: true },
+    { dir: path.join(__dirname, 'saved'), persistent: true, note: 'удалится при переустановке приложения' },
+    { dir: '/tmp/diafilmy', persistent: false, note: 'очищается при выключении телевизора' }
+];
+var storage = null; // { dir, persistent, note }
+
+function mkdirp(dir) {
+    if (fs.existsSync(dir)) return;
+    mkdirp(path.dirname(dir));
+    fs.mkdirSync(dir);
+}
+
+function rmrf(p) {
+    if (!fs.existsSync(p)) return;
+    var st = fs.lstatSync(p);
+    if (st.isDirectory()) {
+        fs.readdirSync(p).forEach(function (f) { rmrf(path.join(p, f)); });
+        fs.rmdirSync(p);
+    } else fs.unlinkSync(p);
+}
+
+function writable(dir) {
+    try {
+        mkdirp(dir);
+        var probe = path.join(dir, '.probe');
+        fs.writeFileSync(probe, 'ok');
+        var ok = fs.readFileSync(probe, 'utf8') === 'ok';
+        fs.unlinkSync(probe);
+        return ok;
+    } catch (e) { return false; }
+}
+
+function hasFilms(dir) {
+    try {
+        return fs.readdirSync(dir).some(function (f) { return /^\d+$/.test(f) && fs.existsSync(path.join(dir, f, 'meta.json')); });
+    } catch (e) { return false; }
+}
+
+/** Выбор папки: сначала та, где уже есть сохранённые фильмы, иначе первая доступная для записи. */
+function getStorage() {
+    if (storage && writable(storage.dir)) return storage;
+    storage = null;
+    var withFilms = STORAGE_CANDIDATES.filter(function (c) { return hasFilms(c.dir) && writable(c.dir); })[0];
+    storage = withFilms || STORAGE_CANDIDATES.filter(function (c) { return writable(c.dir); })[0] || null;
+    return storage;
+}
+
+function noStorage(msg) {
+    msg.respond({ returnValue: false, errorText: 'На телевизоре не нашлось папки, доступной для записи' });
+}
+
+function safeId(v) { var n = parseInt(v, 10); return n > 0 ? String(n) : null; }
+
+function readMeta(dir, id) {
+    try { return JSON.parse(fs.readFileSync(path.join(dir, id, 'meta.json'), 'utf8')); } catch (e) { return null; }
+}
+
+/** Свободное место (КБ) — через df, если он доступен. */
+function freeKb(dir, cb) {
+    try {
+        require('child_process').execFile('df', ['-k', dir], { timeout: 3000 }, function (err, out) {
+            if (err) return cb(null);
+            var lines = String(out).trim().split('\n');
+            var cols = lines[lines.length - 1].trim().split(/\s+/);
+            var avail = parseInt(cols[cols.length - 3], 10);
+            cb(isNaN(avail) ? null : avail);
+        });
+    } catch (e) { cb(null); }
+}
+
+service.register('storage', function (msg) {
+    var s = getStorage();
+    if (!s) return noStorage(msg);
+    freeKb(s.dir, function (kb) {
+        msg.respond({ returnValue: true, dir: s.dir, persistent: s.persistent, note: s.note || '', freeKb: kb });
+    });
+});
+
+service.register('listSaved', function (msg) {
+    var s = getStorage();
+    if (!s) return noStorage(msg);
+    var films = [];
+    try {
+        fs.readdirSync(s.dir).forEach(function (f) {
+            if (!/^\d+$/.test(f)) return;
+            var m = readMeta(s.dir, f);
+            if (m) films.push(m);
+        });
+        // хвосты прерванных загрузок
+        fs.readdirSync(s.dir).forEach(function (f) { if (/^\.tmp_\d+$/.test(f)) { try { rmrf(path.join(s.dir, f)); } catch (e) { /* ignore */ } } });
+    } catch (e) { /* пусто */ }
+    msg.respond({ returnValue: true, dir: s.dir, persistent: s.persistent, note: s.note || '', films: films });
+});
+
+/** saveFrame { id, n, url } — скачать один кадр во временную папку фильма. */
+service.register('saveFrame', function (msg) {
+    var p = msg.payload || {};
+    var id = safeId(p.id);
+    var n = parseInt(p.n, 10);
+    if (!id || isNaN(n) || !p.url || !/^https?:\/\/(www\.)?diafilmy\.su\//.test(p.url)) {
+        return msg.respond({ returnValue: false, errorText: 'Неверные параметры кадра' });
+    }
+    var s = getStorage();
+    if (!s) return noStorage(msg);
+    if (blockedUntil > Date.now()) return blockedReply(msg);
+    enqueue(BINARY_GAP, function (next) {
+        if (blockedUntil > Date.now()) { next(); return blockedReply(msg); }
+        request({ url: p.url, method: 'GET', binary: true }, function (err, res) {
+            next();
+            if (err) return msg.respond({ returnValue: false, errorText: String(err.message || err) });
+            if (BLOCK_CODES.indexOf(res.status) >= 0) {
+                blockedUntil = Date.now() + DEFAULT_PAUSE;
+                blockedCode = res.status;
+                return blockedReply(msg);
+            }
+            if (res.status < 200 || res.status >= 300) return msg.respond({ returnValue: false, errorText: 'Кадр не загрузился (' + res.status + ')' });
+            var ext = (/\.(jpe?g|png|gif|webp)(\?|$)/i.exec(p.url) || [null, 'jpg'])[1].toLowerCase();
+            var name = ('00' + (n + 1)).slice(-3) + '.' + ext;
+            try {
+                var tmp = path.join(s.dir, '.tmp_' + id);
+                mkdirp(tmp);
+                fs.writeFileSync(path.join(tmp, name), res.body);
+                msg.respond({ returnValue: true, name: name, size: res.body.length });
+            } catch (e) {
+                var full = e && (e.code === 'ENOSPC' || e.code === 'EDQUOT');
+                msg.respond({ returnValue: false, errorText: full ? 'Не хватает места на телевизоре' : 'Не удалось записать файл: ' + (e.code || e.message) });
+            }
+        });
+    });
+});
+
+/** commitFilm { film: {id, title, url, meta, year, frames:[имена]} } — переносит кадры на место и пишет meta.json. */
+service.register('commitFilm', function (msg) {
+    var film = (msg.payload || {}).film || {};
+    var id = safeId(film.id);
+    var s = getStorage();
+    if (!s) return noStorage(msg);
+    if (!id) return msg.respond({ returnValue: false, errorText: 'Нет id фильма' });
+    try {
+        var tmp = path.join(s.dir, '.tmp_' + id);
+        var size = 0;
+        (film.frames || []).forEach(function (f) {
+            if (/[\/\\]/.test(f)) throw new Error('bad name');
+            size += fs.statSync(path.join(tmp, f)).size;
+        });
+        film.sizeBytes = size;
+        film.savedAt = Date.now();
+        fs.writeFileSync(path.join(tmp, 'meta.json'), JSON.stringify(film));
+        var target = path.join(s.dir, id);
+        rmrf(target);
+        fs.renameSync(tmp, target);
+        msg.respond({ returnValue: true, film: film, dir: s.dir });
+    } catch (e) {
+        msg.respond({ returnValue: false, errorText: 'Не удалось завершить сохранение: ' + (e.code || e.message) });
+    }
+});
+
+service.register('abortFilm', function (msg) {
+    var id = safeId((msg.payload || {}).id);
+    var s = getStorage();
+    if (s && id) { try { rmrf(path.join(s.dir, '.tmp_' + id)); } catch (e) { /* ignore */ } }
+    msg.respond({ returnValue: true });
+});
+
+service.register('removeFilm', function (msg) {
+    var id = safeId((msg.payload || {}).id);
+    var s = getStorage();
+    if (!s) return noStorage(msg);
+    if (!id) return msg.respond({ returnValue: false, errorText: 'Нет id фильма' });
+    try { rmrf(path.join(s.dir, id)); msg.respond({ returnValue: true }); }
+    catch (e) { msg.respond({ returnValue: false, errorText: 'Не удалось удалить: ' + (e.code || e.message) }); }
+});
+
+/** readFrame { id, name } — кадр как base64 (если приложению нельзя открыть файл напрямую). */
+service.register('readFrame', function (msg) {
+    var p = msg.payload || {};
+    var id = safeId(p.id);
+    var s = getStorage();
+    if (!s) return noStorage(msg);
+    if (!id || !p.name || /[\/\\]/.test(p.name)) return msg.respond({ returnValue: false, errorText: 'Неверный кадр' });
+    try {
+        var buf = fs.readFileSync(path.join(s.dir, id, p.name));
+        var type = /\.png$/i.test(p.name) ? 'image/png' : (/\.gif$/i.test(p.name) ? 'image/gif' : 'image/jpeg');
+        msg.respond({ returnValue: true, body: buf.toString('base64'), contentType: type });
+    } catch (e) {
+        msg.respond({ returnValue: false, errorText: 'Кадр не найден' });
+    }
 });

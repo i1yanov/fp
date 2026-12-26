@@ -45,7 +45,7 @@
             var p = saved
                 ? App.saved.frameUrls(saved).then(function (urls) {
                     blobUrls = urls;
-                    return { id: saved.id, title: App.parser.cleanTitle(saved.title), url: saved.url, frames: urls, meta: saved.meta || [], offline: true, detail: null };
+                    return { id: saved.id, title: App.parser.cleanTitle(saved.title), url: saved.url, frames: urls, meta: saved.meta || [], offline: true, detail: null, savedFilm: saved };
                 })
                 : App.net.text(url).then(function (html) {
                     var d = App.parser.parseDetail(html, url);
@@ -79,7 +79,13 @@
                 var ld = h('div.slot-loader', {}, [App.loader(null)]);
                 var img = h('img.frame', { alt: '' });
                 img.onload = function () { if (ld.parentNode) ld.parentNode.removeChild(ld); img.classList.add('loaded'); };
-                img.onerror = function () { App.clear(ld); ld.appendChild(h('div.frame-err', { text: 'Кадр не загрузился — проверьте соединение' })); };
+                var fail = function () {
+                    App.clear(ld);
+                    ld.appendChild(h('div.frame-err', { text: C.offline ? 'Сохранённый кадр не открылся' : 'Кадр не загрузился — проверьте соединение' }));
+                };
+                // сохранённый кадр: если file:// не открылся, берём его через службу
+                if (C.savedFilm) App.saved.attachFallback(img, C.savedFilm, i, fail);
+                else img.onerror = fail;
                 img.src = C.frames[i];
                 el.appendChild(ld);
                 el.appendChild(img);

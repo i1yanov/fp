@@ -1,5 +1,5 @@
 /*
- * Диафильмы — фоновая служба webOS (Node.js, совместимо с Node 8 на webOS 4).
+ * Диафильмы — фоновая служба webOS (Node.js; на телевизорах бывает и очень старый, проверять на 0.12, 4.4 и 8).
  *
  * Зачем: веб-приложение на webOS подчиняется CORS, а diafilmy.su не отдаёт
  * разрешающих заголовков. Служба читает страницы сайта сама и передаёт их приложению.
@@ -40,7 +40,7 @@ var HTTPS_AGENT = new https.Agent({ keepAlive: true, maxSockets: 3 });
 var HTTP_AGENT = new http.Agent({ keepAlive: true, maxSockets: 3 });
 var httpFallback = false; // сайт открыт только по http: включается сам, если https не проходит проверку
 
-var VERSION = '1.11.0';
+var VERSION = '1.11.1';
 var UA = 'DiafilmApp/' + VERSION + ' (webOS; viewer for diafilmy.su)';
 var HTML_GAP = 1500;
 var BINARY_GAP = 400;
@@ -121,7 +121,7 @@ function encode1251Component(str) {
 
 function detectCharset(contentType, buf) {
     var m = /charset=([\w-]+)/i.exec(contentType || '');
-    if (!m) m = /<meta[^>]+charset=["']?([\w-]+)/i.exec(buf.slice(0, 2048).toString('latin1'));
+    if (!m) m = /<meta[^>]+charset=["']?([\w-]+)/i.exec(buf.slice(0, 2048).toString('binary'));
     var cs = m ? m[1].toLowerCase() : 'utf-8';
     if (cs === 'cp1251' || cs === 'windows-1251') return 'windows-1251';
     return 'utf-8';
@@ -170,7 +170,9 @@ function request(opts, cb, redirects) {
         headers: headers,
         agent: lib === https ? HTTPS_AGENT : HTTP_AGENT,
         secureContext: lib === https && SECURE_CONTEXT ? SECURE_CONTEXT : undefined,
-        ca: lib === https && !SECURE_CONTEXT ? CA_LIST : undefined
+        // ca нужен всегда: старый Node.js на телевизоре не понимает secureContext и без ca
+        // берёт свой устаревший список (UNABLE_TO_GET_ISSUER_CERT_LOCALLY)
+        ca: lib === https ? CA_LIST : undefined
     }, function (res) {
         var status = res.statusCode;
         if (status >= 300 && status < 400 && res.headers.location && redirects < 5) {
@@ -196,7 +198,7 @@ function request(opts, cb, redirects) {
             return request({ url: opts.url.replace(/^https:/, 'http:'), method: opts.method, form: opts.form,
                 binary: opts.binary, noFallback: true }, finish, 0);
         }
-        if (err && CERT_ERRORS.indexOf(err.code) >= 0) err = new Error('Телевизор не смог проверить сертификат сайта (' + err.code + ')');
+        if (err && CERT_ERRORS.indexOf(err.code) >= 0) err = new Error('Телевизор не смог проверить сертификат сайта (' + err.code + ', Node ' + process.version + ')');
         finish(err);
     });
     if (body !== null) req.write(body);
@@ -253,7 +255,7 @@ service.register('clearBlock', function (msg) {
 
 /** Состояние: версия, пауза, длина очереди. */
 service.register('status', function (msg) {
-    msg.respond({ returnValue: true, version: VERSION, blockedUntil: blockedUntil, queue: queue.length });
+    msg.respond({ returnValue: true, version: VERSION, node: process.version, blockedUntil: blockedUntil, queue: queue.length });
 });
 
 // =====================================================================
@@ -674,6 +676,9 @@ function helper(method, p, opts) {
     });
 }
 
+/** Buffer.from появился только в Node 4.5. */
+function toBuffer(text) { return typeof Buffer.alloc === 'function' ? Buffer.from(text, 'utf8') : new Buffer(text, 'utf8'); }
+
 /** Выполняет fn для элементов по очереди. */
 function eachInTurn(list, fn) {
     return list.reduce(function (p, x) { return p.then(function () { return fn(x); }); }, Promise.resolve());
@@ -702,7 +707,7 @@ function aiStep(id) {
     function submit() {
         job.submits = (job.submits || 0) + 1;
         if (job.submits > 3) throw new Error('Домашний сервер не сохраняет этот фильм');
-        var body = Buffer.from(JSON.stringify({ title: film.title || '', total: total }), 'utf8');
+        var body = toBuffer(JSON.stringify({ title: film.title || '', total: total }));
         function post() { return helper('POST', api, { body: body }); }
         return post().catch(function (e) {
             if (e.status !== 409) throw e;

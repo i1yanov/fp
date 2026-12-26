@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Старые ТВ-боксы (Android 5–7) могут не доверять новым корневым сертификатам:
+         добавляем пользовательские и встроенные хранилища. -->
+    <!-- http разрешён: домашний помощник «Диафильмы» (AI) работает в локальной сети по http
+         на адресе, который заранее неизвестен (например, 192.168.1.10:8766). -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </base-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">diafilmy.su</domain>
+    </domain-config>
+</network-security-config>

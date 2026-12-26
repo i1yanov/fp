@@ -2,7 +2,7 @@
 (function () {
     'use strict';
     var App = window.App = window.App || {};
-    App.VERSION = '1.8.0';
+    App.VERSION = '1.9.0';
     App.BASE = 'https://diafilmy.su/';
     App.SERVICE = 'luna://app.diafilmy.service/';
 

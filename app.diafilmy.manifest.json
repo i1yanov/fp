@@ -1,15 +1,15 @@
 {
   "id": "app.diafilmy",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "type": "web",
   "title": "Диафильмы",
   "appDescription": "Диафильмы с сайта diafilmy.su на телевизоре: разделы, сортировка по дате и году, рубрикатор, случайный выбор, поиск, просмотр с плавной протяжкой кадров и сохранение для просмотра без интернета.",
   "iconUri": "https://i1yanov.github.io/fp/dia160.png",
   "sourceUrl": "https://i1yanov.github.io/fp/dia/",
   "rootRequired": false,
-  "ipkUrl": "https://i1yanov.github.io/fp/app.diafilmy_1.8.0_all.ipk",
-  "ipkSize": 153594,
+  "ipkUrl": "https://i1yanov.github.io/fp/app.diafilmy_1.9.0_all.ipk",
+  "ipkSize": 157110,
   "ipkHash": {
-    "sha256": "6a3e6db7c46f298a381e426f83f5d830b77c439355acdf0c639610ef71093202"
+    "sha256": "ac4a7a48fd2a60990fec3b94dbaae832e3c0087b1f8aa621fcc45245d4b8c280"
   }
 }

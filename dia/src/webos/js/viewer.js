@@ -30,6 +30,7 @@
         var blobUrls = [];
         var randomBusy = false;
         var loadToken = 0;
+        var enhanced = false;   // улучшение изображения для этого фильма (по запросу)
 
         // ---------- Загрузка ----------
         function load(url, savedId) {
@@ -56,6 +57,7 @@
             p.then(function (content) {
                 if (my !== loadToken) return;
                 C = content;
+                enhanced = App.enhance.isOn(C.id);
                 var last = App.lastFrame.get(C.id);
                 cur = last > 0 && last < C.frames.length ? last : 0;
                 App.clear(stage);
@@ -87,12 +89,13 @@
                 if (C.savedFilm) App.saved.attachFallback(img, C.savedFilm, i, fail);
                 else img.onerror = fail;
                 img.src = C.frames[i];
+                if (enhanced) App.enhance.apply(img, C.frames[i], C.savedFilm, i);
                 el.appendChild(ld);
                 el.appendChild(img);
             } else {
                 el.appendChild(h('div.end-card', {}, [
                     h('div.end-title', { text: 'КОНЕЦ' }),
-                    h('div.end-hint', { text: 'OK — меню: смотреть сначала, случайный диафильм, выход' }),
+                    h('div.end-hint', { text: 'OK — меню: смотреть сначала, случайный диафильм, улучшить изображение, выход' }),
                     h('div.end-hint', { text: '▲ — к последнему кадру' })
                 ]));
             }
@@ -175,8 +178,9 @@
             var d = App.saved.downloads()[C.id];
             if (d && !d.error) return ' · сохраняется ' + Math.round(d.done / d.total * 100) + '%';
             if (d && d.error) return ' · не удалось сохранить: ' + d.error;
-            if (C.offline || App.saved.get(C.id)) return ' · сохранён на телевизоре';
-            return '';
+            var e = enhanced ? ' · изображение улучшено' : '';
+            if (C.offline || App.saved.get(C.id)) return ' · сохранён на телевизоре' + e;
+            return e;
         }
         function renderBars() {
             if (!C) return;
@@ -184,7 +188,7 @@
             top.appendChild(h('div.vbar-title', { text: C.title }));
             top.appendChild(h('div.vbar-sub', { text: (cur < last() ? 'кадр ' + (cur + 1) + ' из ' + last() : 'конец') + status() }));
             bottom.appendChild(h('div.lbar', {}, [h('div.lbar-fill', { style: 'width:' + Math.round(Math.min(cur + 1, last()) / last() * 100) + '%' })]));
-            bottom.appendChild(h('div.vbar-hint', { text: '▲ ▼ — листать кадры   ·   OK — меню   ·   Назад — выход' }));
+            bottom.appendChild(h('div.vbar-hint', { text: '▲ ▼ — листать кадры   ·   OK — меню   ·   жёлтая — улучшить изображение   ·   Назад — выход' }));
             App.fitText(top.querySelector('.vbar-title'), 26);
         }
         function showBars() {
@@ -197,7 +201,8 @@
 
         // ---------- Круговое меню ----------
         function buildItems() {
-            var items = [{ id: 'info', label: 'О диафильме', icon: 'info' }];
+            var items = [{ id: 'info', label: 'О диафильме', icon: 'info' },
+                { id: 'enhance', label: enhanced ? 'Обычное изображение' : 'Улучшить изображение', icon: 'enhance' }];
             var d = App.saved.downloads()[C.id];
             if (d && !d.error) items.push({ id: 'dl', label: 'Сохраняется… ' + Math.round(d.done / d.total * 100) + '%', icon: 'save', disabled: true });
             else if (C.offline || App.saved.get(C.id)) items.push({ id: 'delete', label: 'Удалить с телевизора', icon: 'del' });
@@ -284,6 +289,7 @@
             if (!it) return;
             switch (it.id) {
                 case 'info': openInfo(); break;
+                case 'enhance': toggleEnhance(); break;
                 case 'save': if (C.detail) App.saved.download(C.detail); App.toast('Сохраняем «' + C.title + '» на телевизор…'); showBars(); break;
                 case 'delete':
                     App.confirm('Удалить «' + C.title + '» с телевизора? Онлайн-просмотр останется доступен.', 'Удалить', function () {
@@ -294,6 +300,21 @@
                 case 'restart': jump(0); break;
                 case 'exit': App.router.pop(); break;
             }
+        }
+
+        /** Улучшение по запросу: цвет, уровни, резкость. Запоминается для этого фильма. */
+        function toggleEnhance() {
+            if (!C) return;
+            enhanced = !enhanced;
+            App.enhance.setOn(C.id, enhanced);
+            Object.keys(slots).forEach(function (k) {
+                var img = slots[k].querySelector('img.frame');
+                if (!img) return;
+                if (enhanced) App.enhance.apply(img, C.frames[+k], C.savedFilm, +k);
+                else App.enhance.clear(img);
+            });
+            App.toast(enhanced ? 'Изображение улучшено: цвет, контраст, резкость. Жёлтая кнопка — сравнить' : 'Обычное изображение', 3000);
+            showBars();
         }
 
         function random() {
@@ -371,6 +392,7 @@
                     case App.KEY.DOWN: case App.KEY.PG_DOWN: case App.KEY.FF: go(1); break;
                     case App.KEY.UP: case App.KEY.PG_UP: case App.KEY.RW: go(-1); break;
                     case App.KEY.GREEN: if (top.classList.contains('show')) hideBars(); else showBars(); break;
+                    case App.KEY.YELLOW: toggleEnhance(); break;
                 }
             }
             return true; // влево/вправо на ТВ ничего не делают
@@ -396,6 +418,7 @@
             unSaved();
             clearTimeout(cleanupTimer); clearTimeout(barTimer); clearTimeout(counterTimer);
             App.saved.releaseUrls(blobUrls);
+            App.enhance.reset();
         };
 
         load(opts.url, opts.savedId);

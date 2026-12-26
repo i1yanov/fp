@@ -30,7 +30,7 @@ var CERT_ERRORS = ['UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'UNABLE_TO_VERIFY_LEAF_S
     'SELF_SIGNED_CERT_IN_CHAIN', 'CERT_UNTRUSTED', 'DEPTH_ZERO_SELF_SIGNED_CERT'];
 var httpFallback = false; // сайт открыт только по http: включается сам, если https не проходит проверку
 
-var VERSION = '1.8.0';
+var VERSION = '1.9.0';
 var UA = 'DiafilmApp/' + VERSION + ' (webOS; viewer for diafilmy.su)';
 var HTML_GAP = 1500;
 var BINARY_GAP = 400;

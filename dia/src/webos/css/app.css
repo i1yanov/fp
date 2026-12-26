@@ -39,6 +39,7 @@ html, body { margin: 0; padding: 0; width: 1920px; height: 1080px; overflow: hid
 .home-logo { width: 96px; height: 96px; border-radius: 22px; margin-right: 24px; background: var(--red); }
 .home-title { font-family: Georgia, "Times New Roman", serif; font-size: 52px; font-weight: bold; color: var(--cream); }
 .home-sub { font-size: 24px; color: var(--muted); margin-top: 4px; }
+.home-space { flex: 1; }
 .banner { background: rgba(179,38,30,.9); color: var(--cream); font-size: 24px; padding: 16px 22px; border-radius: 10px; margin-bottom: 20px; line-height: 1.35; }
 .tiles { display: flex; flex-wrap: wrap; align-content: flex-start; overflow-y: auto; overflow-x: hidden; flex: 1; padding: 24px; margin: -24px; }
 .tiles3 { display: flex; flex-wrap: wrap; justify-content: space-between; width: 100%; }
@@ -79,6 +80,7 @@ html, body { margin: 0; padding: 0; width: 1920px; height: 1080px; overflow: hid
 .thumb { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .25s; }
 .thumb.loaded { opacity: 1; }
 .badge { position: absolute; right: 6px; top: 6px; background: var(--red); color: var(--cream); font-size: 18px; padding: 2px 10px; border-radius: 6px; }
+.badge.amber { background: var(--amber); color: var(--base); font-weight: 600; }
 .card-title { font-size: 22px; font-weight: 600; line-height: 1.22; height: 81px; margin-top: 10px; overflow: hidden; color: var(--cream);
     white-space: normal; word-break: normal; overflow-wrap: normal; -webkit-hyphens: none; hyphens: none; }
 .card-sub { font-size: 19px; color: var(--muted); margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -118,7 +120,9 @@ html, body { margin: 0; padding: 0; width: 1920px; height: 1080px; overflow: hid
 /* ---------- Сохранённое ---------- */
 .dl-row { background: var(--surface); border-radius: 10px; padding: 16px 22px; margin: 0 0 18px; width: 100%; }
 .dl-title { font-size: 26px; font-weight: 600; }
+.dl-row.focused { transform: none; }
 .dl-row .lbar { width: 100%; }
+.dl-text { font-size: 22px; color: var(--cream); margin-top: 6px; }
 .dl-sub { font-size: 20px; color: var(--muted); margin-top: 6px; }
 .dl-err { font-size: 22px; color: #FF8A80; margin-top: 6px; }
 
@@ -178,6 +182,15 @@ html, body { margin: 0; padding: 0; width: 1920px; height: 1080px; overflow: hid
 .info-sub { font-size: 22px; color: var(--muted); margin-top: 14px; }
 .info-actions { display: flex; align-items: center; justify-content: flex-end; margin-top: 26px; }
 .info-hint { font-size: 24px; color: var(--muted); }
+
+/* ---------- Настройки ---------- */
+.set-head { font-size: 32px; font-weight: bold; color: var(--amber); margin: 10px 0 14px; }
+.set-text { font-size: 26px; line-height: 1.45; color: var(--muted); max-width: 1500px; margin-bottom: 18px; }
+.set-row { display: flex; align-items: center; margin: 6px 0 22px; }
+.set-row .search-input { flex: none; width: 760px; }
+.set-status { font-size: 26px; line-height: 1.4; color: var(--muted); max-width: 1500px; }
+.set-status.ok { color: #A5D6A7; }
+.set-status.err { color: #FF8A80; }
 
 /* ---------- Диалог ---------- */
 .modal { position: absolute; left: 0; top: 0; right: 0; bottom: 0; background: rgba(0,0,0,.7); display: flex; align-items: center; justify-content: center; z-index: 50; }

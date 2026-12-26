@@ -31,6 +31,7 @@
         var randomBusy = false;
         var loadToken = 0;
         var enhanced = false;   // улучшение изображения для этого фильма (по запросу)
+        var aiShown = false;    // показываем кадры, улучшенные на домашнем сервере
 
         // ---------- Загрузка ----------
         function load(url, savedId) {
@@ -58,6 +59,7 @@
                 if (my !== loadToken) return;
                 C = content;
                 enhanced = App.enhance.isOn(C.id);
+                aiShown = !!aiFilm() && !App.ai.prefersOriginal(C.id);
                 var last = App.lastFrame.get(C.id);
                 cur = last > 0 && last < C.frames.length ? last : 0;
                 App.clear(stage);
@@ -75,6 +77,42 @@
         }
 
         // ---------- Слоты кадров ----------
+        /** Сохранённый фильм, если у него есть улучшенная версия на все кадры. */
+        function aiFilm() {
+            var f = C ? App.saved.get(C.id) : null;
+            return f && f.ai && f.ai.frames.length === C.frames.length ? f : null;
+        }
+        function frameSrc(i) {
+            var f = aiShown ? aiFilm() : null;
+            return f ? App.saved.frameUrl(f, i, true) : C.frames[i];
+        }
+
+        /**
+         * Ставит в картинку нужную версию кадра. Если файл не открылся через file://, берём его через службу;
+         * если не открылся улучшенный — показываем обычный.
+         */
+        function setFrame(img, i, onFail) {
+            var ai = aiShown && !!aiFilm();
+            var film = ai ? aiFilm() : C.savedFilm;
+            var ver = img._ver = (img._ver || 0) + 1;
+            var tried = false;
+            function original() {
+                if (img._ver !== ver) return;
+                if (!ai) { onFail(); return; }
+                ai = false; film = C.savedFilm; tried = false;
+                img.src = C.frames[i];
+            }
+            img.onerror = function () {
+                if (img._ver !== ver) return;
+                if (!film || tried) { original(); return; }
+                tried = true;
+                App.saved.readFrame(film, i, ai).then(function (u) { if (img._ver === ver) img.src = u; }, original);
+            };
+            img.src = frameSrc(i);
+            if (enhanced && !ai) App.enhance.apply(img, C.frames[i], C.savedFilm, i);
+            else App.enhance.clear(img);
+        }
+
         function makeSlot(i) {
             var el = h('div.slot', {}, [h('div.perf.l'), h('div.perf.r')]);
             if (i < C.frames.length) {
@@ -85,11 +123,8 @@
                     App.clear(ld);
                     ld.appendChild(h('div.frame-err', { text: C.offline ? 'Сохранённый кадр не открылся' : 'Кадр не загрузился — проверьте соединение' }));
                 };
-                // сохранённый кадр: если file:// не открылся, берём его через службу
-                if (C.savedFilm) App.saved.attachFallback(img, C.savedFilm, i, fail);
-                else img.onerror = fail;
-                img.src = C.frames[i];
-                if (enhanced) App.enhance.apply(img, C.frames[i], C.savedFilm, i);
+                img._fail = fail;
+                setFrame(img, i, fail);
                 el.appendChild(ld);
                 el.appendChild(img);
             } else {
@@ -163,7 +198,7 @@
         function onFrameChanged() {
             App.lastFrame.set(C.id, cur >= last() ? 0 : cur);
             for (var i = 1; i <= 2; i++) {
-                var u = C.frames[cur + i];
+                var u = cur + i < last() ? frameSrc(cur + i) : null;
                 if (u && u.indexOf('blob:') !== 0) { var im = new Image(); im.src = u; }
             }
             counter.textContent = cur < last() ? (cur + 1) + ' / ' + last() : 'конец';
@@ -178,7 +213,9 @@
             var d = App.saved.downloads()[C.id];
             if (d && !d.error) return ' · сохраняется ' + Math.round(d.done / d.total * 100) + '%';
             if (d && d.error) return ' · не удалось сохранить: ' + d.error;
-            var e = enhanced ? ' · изображение улучшено' : '';
+            var e = aiShown ? ' · улучшенная версия (AI)' : (enhanced ? ' · изображение улучшено' : '');
+            var j = App.ai.job(C.id);
+            if (j) e += ' · AI: ' + App.ai.text(j);
             if (C.offline || App.saved.get(C.id)) return ' · сохранён на телевизоре' + e;
             return e;
         }
@@ -188,7 +225,8 @@
             top.appendChild(h('div.vbar-title', { text: C.title }));
             top.appendChild(h('div.vbar-sub', { text: (cur < last() ? 'кадр ' + (cur + 1) + ' из ' + last() : 'конец') + status() }));
             bottom.appendChild(h('div.lbar', {}, [h('div.lbar-fill', { style: 'width:' + Math.round(Math.min(cur + 1, last()) / last() * 100) + '%' })]));
-            bottom.appendChild(h('div.vbar-hint', { text: '▲ ▼ — листать кадры   ·   OK — меню   ·   жёлтая — улучшить изображение   ·   Назад — выход' }));
+            bottom.appendChild(h('div.vbar-hint', { text: '▲ ▼ — листать кадры   ·   OK — меню   ·   ' + (aiShown ? '' : 'жёлтая — улучшить изображение   ·   ') +
+                (aiFilm() ? 'синяя — ' + (aiShown ? 'оригинал' : 'улучшенная версия') + '   ·   ' : '') + 'Назад — выход' }));
             App.fitText(top.querySelector('.vbar-title'), 26);
         }
         function showBars() {
@@ -201,8 +239,17 @@
 
         // ---------- Круговое меню ----------
         function buildItems() {
-            var items = [{ id: 'info', label: 'О диафильме', icon: 'info' },
-                { id: 'enhance', label: enhanced ? 'Обычное изображение' : 'Улучшить изображение', icon: 'enhance' }];
+            var items = [{ id: 'info', label: 'О диафильме', icon: 'info' }];
+            // улучшенная версия уже с исправленными цветами: быстрая поправка — только для оригинала
+            if (!aiShown) items.push({ id: 'enhance', label: enhanced ? 'Обычное изображение' : 'Улучшить изображение', icon: 'enhance' });
+            var j = App.ai.job(C.id);
+            if (aiFilm()) {
+                items.push({ id: 'aiview', label: aiShown ? 'Показать оригинал' : 'Показать улучшенную версию', icon: 'ai' });
+                items.push({ id: 'aidel', label: 'Удалить улучшенную версию', icon: 'aidel' });
+            } else if (j && j.error) items.push({ id: 'ai', label: 'Повторить улучшение через AI', icon: 'ai' });
+            else if (j) items.push({ id: 'aicancel', label: 'Улучшается через AI — отменить?', icon: 'ai' });
+            else if (App.ai.waitsSave(C.id)) items.push({ id: 'ai', label: 'Улучшим через AI, когда сохранится', icon: 'ai', disabled: true });
+            else items.push({ id: 'ai', label: 'Улучшить через AI на домашнем сервере', icon: 'ai' });
             var d = App.saved.downloads()[C.id];
             if (d && !d.error) items.push({ id: 'dl', label: 'Сохраняется… ' + Math.round(d.done / d.total * 100) + '%', icon: 'save', disabled: true });
             else if (C.offline || App.saved.get(C.id)) items.push({ id: 'delete', label: 'Удалить с телевизора', icon: 'del' });
@@ -290,6 +337,14 @@
             switch (it.id) {
                 case 'info': openInfo(); break;
                 case 'enhance': toggleEnhance(); break;
+                case 'ai': requestAi(); break;
+                case 'aicancel':
+                    App.confirm('Отменить улучшение «' + C.title + '»? Сохранённый оригинал останется.', 'Отменить улучшение', function () { App.ai.cancel(C.id); });
+                    break;
+                case 'aiview': toggleAi(); break;
+                case 'aidel':
+                    App.confirm('Удалить улучшенную версию «' + C.title + '»? Оригинал останется на телевизоре.', 'Удалить', function () { App.ai.remove(C.id); });
+                    break;
                 case 'save': if (C.detail) App.saved.download(C.detail); App.toast('Сохраняем «' + C.title + '» на телевизор…'); showBars(); break;
                 case 'delete':
                     App.confirm('Удалить «' + C.title + '» с телевизора? Онлайн-просмотр останется доступен.', 'Удалить', function () {
@@ -302,9 +357,46 @@
             }
         }
 
+        /** Улучшение через AI на домашнем сервере: отправляем фильм, дальше ход работы виден в «Сохранённом». */
+        function requestAi() {
+            if (!App.ai.server()) {
+                App.toast('Сначала укажите адрес домашнего сервера', 4000);
+                App.router.push(new App.SettingsScreen());
+                return;
+            }
+            App.toast(App.saved.get(C.id) ? 'Отправляем кадры на домашний сервер. Ход работы — в «Сохранённом»'
+                : 'Сохраняем фильм и отправляем на домашний сервер. Ход работы — в «Сохранённом»', 6000);
+            App.ai.request(C.id, C.detail);
+            showBars();
+        }
+
+        /** Заново ставит картинки в видимые кадры, не сдвигая плёнку. */
+        function refreshFrames() {
+            Object.keys(slots).forEach(function (k) {
+                var img = slots[k].querySelector('img.frame');
+                if (img) setFrame(img, +k, img._fail);
+            });
+        }
+
+        /** Оригинал / улучшенная версия на том же кадре. Выбор запоминается для этого фильма. */
+        function toggleAi() {
+            if (!C) return;
+            if (!aiFilm()) {
+                var j = App.ai.job(C.id);
+                App.toast(j ? 'AI: ' + App.ai.text(j) : 'Улучшенной версии пока нет. OK — меню, «Улучшить через AI»', 4000);
+                return;
+            }
+            aiShown = !aiShown;
+            App.ai.setPrefersOriginal(C.id, !aiShown);
+            refreshFrames();
+            App.toast(aiShown ? 'Улучшенная версия' : 'Оригинал', 2000);
+            showBars();
+        }
+
         /** Улучшение по запросу: цвет, уровни, резкость. Запоминается для этого фильма. */
         function toggleEnhance() {
             if (!C) return;
+            if (aiShown) { App.toast('Улучшенная версия уже с исправленными цветами. Синяя кнопка — оригинал', 4000); return; }
             enhanced = !enhanced;
             App.enhance.setOn(C.id, enhanced);
             Object.keys(slots).forEach(function (k) {
@@ -393,6 +485,7 @@
                     case App.KEY.UP: case App.KEY.PG_UP: case App.KEY.RW: go(-1); break;
                     case App.KEY.GREEN: if (top.classList.contains('show')) hideBars(); else showBars(); break;
                     case App.KEY.YELLOW: toggleEnhance(); break;
+                    case App.KEY.BLUE: toggleAi(); break;
                 }
             }
             return true; // влево/вправо на ТВ ничего не делают
@@ -406,16 +499,19 @@
         });
         stage.addEventListener('click', function () { if (C && !menuOpen && !infoEl) openMenu(); });
 
-        var unSaved = App.saved.listen(function () {
+        function onChange() {
             if (!C) return;
+            if (aiShown && !aiFilm()) { aiShown = false; refreshFrames(); } // улучшенную версию удалили
             if (menuOpen) renderMenu();
             if (top.classList.contains('show')) renderBars();
-        });
+        }
+        var unSaved = App.saved.listen(onChange);
+        var unAi = App.ai.listen(onChange);
 
         this.onShow = function () { App.focus.setRoot(null); };
         this.onDestroy = function () {
             loadToken++;
-            unSaved();
+            unSaved(); unAi();
             clearTimeout(cleanupTimer); clearTimeout(barTimer); clearTimeout(counterTimer);
             App.saved.releaseUrls(blobUrls);
             App.enhance.reset();

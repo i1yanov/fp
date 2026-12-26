@@ -8,6 +8,9 @@
     var P = {
         info: 'M11,7h2v2h-2zM11,11h2v6h-2zM12,2a10,10 0 1 0 0.01,0zM12,4a8,8 0 1 1 -0.01,0z',
         enhance: 'M12,2a10,10 0 1 1 -0.01,0zM12,4v16a8,8 0 0 0 0,-16z',
+        ai: 'M10,3l2,6 6,2 -6,2 -2,6 -2,-6 -6,-2 6,-2zM18.5,2l1,2.5 2.5,1 -2.5,1 -1,2.5 -1,-2.5 -2.5,-1 2.5,-1zM18.5,15l1,2.5 2.5,1 -2.5,1 -1,2.5 -1,-2.5 -2.5,-1 2.5,-1z',
+        aidel: 'M10,3l2,6 6,2 -6,2 -2,6 -2,-6 -6,-2 6,-2zM15.9,14.5l2.6,2.6 2.6,-2.6 1.4,1.4 -2.6,2.6 2.6,2.6 -1.4,1.4 -2.6,-2.6 -2.6,2.6 -1.4,-1.4 2.6,-2.6 -2.6,-2.6z',
+        server: 'M4,4h16v7H4zM4,13h16v7H4zM6.5,6.5v2h2v-2zM6.5,15.5v2h2v-2z',
         save: 'M11,3h2v9.2l3.3,-3.3 1.4,1.4L12,16 6.3,10.3l1.4,-1.4L11,12.2zM4,18h16v2H4z',
         del: 'M9,3h6l1,2h4v2H4V5h4zM6,8h12l-1,13H7z',
         dice: 'M6,3h12a3,3 0 0 1 3,3v12a3,3 0 0 1 -3,3H6a3,3 0 0 1 -3,-3V6a3,3 0 0 1 3,-3zM8.5,7a1.5,1.5 0 1 0 0.01,0zM15.5,7a1.5,1.5 0 1 0 0.01,0zM12,10.5a1.5,1.5 0 1 0 0.01,0zM8.5,14a1.5,1.5 0 1 0 0.01,0zM15.5,14a1.5,1.5 0 1 0 0.01,0z',
@@ -117,7 +120,7 @@
     // ---------- Карточка диафильма ----------
     App.card = function (opts) {
         var thumbBox = h('div.thumb-box', {}, [h('div.perf-ph'), App.lazyImg(opts.thumb)]);
-        if (opts.badge) thumbBox.appendChild(h('div.badge', { text: opts.badge }));
+        if (opts.badge) thumbBox.appendChild(h('div.badge' + (opts.badgeCls ? '.' + opts.badgeCls : ''), { text: opts.badge }));
         var el = h('div.card', {}, [
             thumbBox,
             h('div.card-title', { text: opts.title }),

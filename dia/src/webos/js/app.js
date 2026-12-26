@@ -82,6 +82,7 @@
         window.addEventListener('popstate', function () { history.pushState({}, ''); });
         try { history.pushState({}, ''); } catch (e) { /* ignore */ }
         App.saved.reload();
+        App.ai.watch();
         App.router.push(new App.HomeScreen());
     }
 

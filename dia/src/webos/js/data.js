@@ -282,6 +282,9 @@
     var downloads = {}; // id -> {title, done, total, error, cancelled}
     var storageInfo = null; // {dir, persistent, note, freeKb}
     var dataUrlCache = {}; // "id/name" -> data: URL (если file:// недоступен)
+    var aiCached = [];
+
+    function frameKey(film, n, ai) { return film.id + '/' + (ai ? 'ai/' + film.ai.frames[n] : film.frames[n]); }
 
     function emitSaved() { savedListeners.forEach(function (f) { f(); }); }
     function setList(films, dir) {
@@ -314,13 +317,14 @@
             });
         },
 
-        /** Адрес кадра n сохранённого фильма. */
-        frameUrl: function (film, n) {
-            var name = film.frames[n];
-            var key = film.id + '/' + name;
+        /** Адрес кадра n сохранённого фильма; ai — улучшенный кадр. */
+        frameUrl: function (film, n, ai) {
+            var key = frameKey(film, n, ai);
             if (dataUrlCache[key]) return dataUrlCache[key];
-            return 'file://' + film.dir + '/' + film.id + '/' + name;
+            return 'file://' + film.dir + '/' + key;
         },
+        /** Место на телевизоре вместе с улучшенной версией. */
+        size: function (film) { return (film.sizeBytes || 0) + (film.ai ? film.ai.sizeBytes || 0 : 0); },
         frameUrls: function (film) {
             return Promise.resolve(film.frames.map(function (x, n) { return App.saved.frameUrl(film, n); }));
         },
@@ -328,13 +332,16 @@
         releaseUrls: function () { /* файлы освобождать не нужно */ },
 
         /** Запасной путь: кадр через службу как data: URL (если file:// картинке не открылся). */
-        readFrame: function (film, n) {
-            var name = film.frames[n];
-            var key = film.id + '/' + name;
+        readFrame: function (film, n, ai) {
+            var key = frameKey(film, n, ai);
             if (dataUrlCache[key]) return Promise.resolve(dataUrlCache[key]);
-            return App.luna('readFrame', { id: film.id, name: name }).then(function (r) {
+            return App.luna('readFrame', { id: film.id, name: (ai ? film.ai.frames : film.frames)[n], ai: !!ai }).then(function (r) {
                 var url = 'data:' + r.contentType + ';base64,' + r.body;
                 dataUrlCache[key] = url;
+                if (ai) { // улучшенные кадры большие: в памяти держим только последние
+                    aiCached.push(key);
+                    if (aiCached.length > 6) delete dataUrlCache[aiCached.shift()];
+                }
                 return url;
             });
         },
@@ -373,7 +380,10 @@
             }).then(function () {
                 delete downloads[detail.id];
                 return App.saved.reload();
+            }).then(function () {
+                App.ai.saved(detail.id); // заказано улучшение — отправляем на сервер
             }).catch(function (e) {
+                App.ai.forget(detail.id);
                 App.luna('abortFilm', { id: detail.id }).catch(function () {});
                 if (st.cancelled) delete downloads[detail.id];
                 else st.error = e.message === 'NO_BRIDGE' ? 'Сохранение работает только на телевизоре' : (e.message || 'Ошибка загрузки');
@@ -385,6 +395,7 @@
             var d = downloads[id];
             if (!d) return;
             d.cancelled = true;
+            App.ai.forget(id);
             if (d.cancelSub) d.cancelSub();
             App.luna('cancelSave', { id: id }).catch(function () {});
             delete downloads[id];
@@ -395,6 +406,7 @@
         remove: function (id) {
             return App.luna('removeFilm', { id: id }).then(function () {
                 Object.keys(dataUrlCache).forEach(function (k) { if (k.indexOf(id + '/') === 0) delete dataUrlCache[k]; });
+                App.ai.setPrefersOriginal(id, false);
                 return App.saved.reload();
             }, function (e) { App.toast(e.message || 'Не удалось удалить', 5000); });
         }

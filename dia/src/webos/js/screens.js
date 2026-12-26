@@ -35,7 +35,11 @@
                 h('div', {}, [
                     h('div.home-title', { text: 'Диафильмы' }),
                     h('div.home-sub', { text: 'по материалам diafilmy.su · версия ' + App.VERSION })
-                ])
+                ]),
+                h('div.home-space'),
+                App.focusable(h('div.btn', { 'data-key': 'settings' }, [App.icon('server'), h('span', { text: 'Настройки' })]), function () {
+                    App.router.push(new SettingsScreen());
+                })
             ]);
             self.el.appendChild(header);
 
@@ -47,13 +51,7 @@
             }
 
             var grid = h('div.tiles');
-            var saved = App.saved.list();
-            var active = Object.keys(App.saved.downloads()).filter(function (k) { return !App.saved.downloads()[k].error; }).length;
-            var savedSub = saved.length
-                ? saved.length + ' ' + App.plural(saved.length, 'диафильм', 'диафильма', 'диафильмов')
-                : 'пока пусто — сохраняйте диафильмы для просмотра без интернета';
-            if (active) savedSub += ' · загружается ' + active;
-            grid.appendChild(tile('saved', 'Сохранённое', savedSub, 'folder', true, function () {
+            grid.appendChild(tile('saved', 'Сохранённое', savedText(), 'folder', true, function () {
                 App.router.push(new SavedScreen());
             }));
             grid.appendChild(h('div.section-title', { text: 'Диафильмы' }));
@@ -71,6 +69,24 @@
             if (el) App.focus.set(el, true);
         }
 
+        function savedText() {
+            var saved = App.saved.list();
+            var active = Object.keys(App.saved.downloads()).filter(function (k) { return !App.saved.downloads()[k].error; }).length;
+            var savedSub = saved.length
+                ? saved.length + ' ' + App.plural(saved.length, 'диафильм', 'диафильма', 'диафильмов')
+                : 'пока пусто — сохраняйте диафильмы для просмотра без интернета';
+            if (active) savedSub += ' · загружается ' + active;
+            var improving = App.ai.jobs().filter(function (j) { return !j.error; }).length;
+            if (improving) savedSub += ' · улучшается ' + improving;
+            return savedSub;
+        }
+
+        /** Ход улучшения меняется часто: обновляем только подпись плитки. */
+        function renderSavedTile() {
+            var sub = self.el.querySelector('[data-key="saved"] .tile-sub');
+            if (sub) sub.textContent = savedText();
+        }
+
         function tile(key, title, sub, icon, wide, action) {
             var el = h('div.tile' + (wide ? '.wide.default' : ''), { 'data-key': key }, [
                 h('div.tile-inner', {}, [
@@ -85,6 +101,7 @@
             render();
             if (!unlisten.length) {
                 unlisten.push(App.saved.listen(render));
+                unlisten.push(App.ai.listen(renderSavedTile));
                 App.net.onBlockChange(render);
                 App.catalog.refreshCounts().then(function (c) { if (c) render(); });
             }
@@ -484,13 +501,29 @@
         this.el = h('div.screen.saved');
         var urls = [];
         var un = App.saved.listen(function () { render(); });
+        var aiBox = h('div.ai-jobs');
+        var unAi = App.ai.listen(function () { rerender(aiBox, renderJobs); });
+
+        /** Фильмы, которые улучшает домашний сервер. Обновляется отдельно, чтобы не мигали карточки. */
+        function renderJobs(box) {
+            App.ai.jobs().forEach(function (j) {
+                var sub = j.error ? 'OK — повторить · красная — убрать'
+                    : (App.ai.onServer(j) ? 'Телевизор можно выключить, сервер продолжит сам' : 'Пока не закрывайте приложение') + ' · красная — отменить';
+                box.appendChild(App.focusable(h('div.dl-row', { 'data-key': 'ai-' + j.id, 'data-ai': j.id }, [
+                    h('div.dl-title', { text: App.parser.cleanTitle(j.title) }),
+                    j.error ? h('div.dl-err', { text: 'AI: ' + App.ai.text(j) }) : h('div.dl-text', { text: 'AI: ' + App.ai.text(j) }),
+                    j.error ? null : h('div.lbar', {}, [h('div.lbar-fill', { style: 'width:' + Math.round(j.done / Math.max(1, j.total) * 100) + '%' })]),
+                    h('div.dl-sub', { text: sub })
+                ]), function () { if (j.error) App.ai.start(j.id); }));
+            });
+        }
 
         function render() {
             var key = App.focus.current && self.el.contains(App.focus.current) ? App.focus.current.getAttribute('data-key') : null;
             App.saved.releaseUrls(urls); urls = [];
             App.clear(self.el);
             var list = App.saved.list();
-            var total = list.reduce(function (s, f) { return s + (f.sizeBytes || 0); }, 0);
+            var total = list.reduce(function (s, f) { return s + App.saved.size(f); }, 0);
             self.el.appendChild(h('div.topbar', {}, [
                 h('div', {}, [
                     h('div.page-title', { text: 'Сохранённое' }),
@@ -510,6 +543,9 @@
                 App.focusable(row, function () { if (d.error) App.saved.dismissError(+id); else App.saved.cancel(+id); });
                 body.appendChild(row);
             });
+            App.clear(aiBox);
+            renderJobs(aiBox);
+            body.appendChild(aiBox);
             if (!list.length && !Object.keys(dls).length) {
                 body.appendChild(h('div.empty', {
                     text: 'Здесь пока пусто. Откройте диафильм, нажмите OK и выберите в круговом меню «Сохранить» — ' +
@@ -520,8 +556,8 @@
             list.forEach(function (f) {
                 var card = App.card({
                     title: App.parser.cleanTitle(f.title), thumb: null,
-                    subtitle: [f.year ? f.year + ' г.' : null, f.frames.length + ' кадр.', App.fmtSize(f.sizeBytes || 0)].filter(Boolean).join(' · '),
-                    badge: 'офлайн',
+                    subtitle: [f.year ? f.year + ' г.' : null, f.frames.length + ' кадр.', App.fmtSize(App.saved.size(f))].filter(Boolean).join(' · '),
+                    badge: f.ai ? 'улучшено' : 'офлайн', badgeCls: f.ai ? 'amber' : null,
                     onOpen: function () { App.router.push(new App.ViewerScreen({ url: f.url, savedId: f.id })); }
                 });
                 card.setAttribute('data-key', 'saved-' + f.id);
@@ -536,7 +572,7 @@
                 });
             });
             body.appendChild(grid);
-            if (list.length) body.appendChild(h('div.hint', { text: 'Удалить: красная кнопка на карточке или «Удалить» в круговом меню просмотра' }));
+            if (list.length) body.appendChild(h('div.hint', { text: 'Красная кнопка на карточке — удалить. Улучшить через AI или удалить только улучшенную версию — в круговом меню просмотра (OK)' }));
             self.el.appendChild(body);
             App.fitAll(App.$$('.card-title', grid), 18);
             var el = key ? self.el.querySelector('[data-key="' + key + '"]') : null;
@@ -556,10 +592,18 @@
             if (App.isBack(code) && type === 'up') { App.router.pop(); return true; }
             if (code === App.KEY.RED && type === 'up') {
                 var cur = App.focus.current;
+                var aiId = cur && cur.getAttribute('data-ai');
+                if (aiId) {
+                    var j = App.ai.job(+aiId);
+                    if (j && j.error) App.ai.cancel(j.id);
+                    else if (j) App.confirm('Отменить улучшение «' + App.parser.cleanTitle(j.title) + '»? Сохранённый оригинал останется.',
+                        'Отменить улучшение', function () { App.ai.cancel(j.id); });
+                    return true;
+                }
                 var id = cur && cur.getAttribute('data-id');
                 if (id) {
                     var f = App.saved.get(+id);
-                    if (f) App.confirm('Удалить «' + App.parser.cleanTitle(f.title) + '»? Освободится ' + App.fmtSize(f.sizeBytes || 0) + '.',
+                    if (f) App.confirm('Удалить «' + App.parser.cleanTitle(f.title) + '»? Освободится ' + App.fmtSize(App.saved.size(f)) + '.',
                         'Удалить', function () { App.saved.remove(+id); });
                 }
                 return true;
@@ -567,8 +611,57 @@
             return false;
         };
         this.onShow = render;
-        this.onDestroy = function () { un(); App.saved.releaseUrls(urls); };
+        this.onDestroy = function () { un(); unAi(); App.saved.releaseUrls(urls); };
         render();
+    }
+
+    // =====================================================================
+    // Настройки: адрес домашнего сервера для улучшения через AI
+    // =====================================================================
+    function SettingsScreen() {
+        this.el = h('div.screen.settings');
+        var input = h('input.search-input', { type: 'text', placeholder: 'например, 192.168.1.50:8766' });
+        var status = h('div.set-status');
+        input.value = App.ai.server().replace(/^http:\/\//, '');
+        App.focusable(input, function () { input.focus(); });
+
+        function show(text, cls) { status.textContent = text; status.className = 'set-status ' + (cls || ''); }
+        function check(url) {
+            show('Проверяем…');
+            return App.ai.check(url).then(function (r) {
+                show('Помощник работает, версия ' + r.version + (r.queue ? ' · фильмов в очереди: ' + r.queue : '') +
+                    (r.freeMb ? ' · свободно ' + App.fmtSize(r.freeMb * 1048576) : ''), 'ok');
+            }, function (e) {
+                show(e.message === 'NO_BRIDGE' ? 'Проверка работает только на телевизоре' : e.message + '. Проверьте адрес и что сервер включён.', 'err');
+            });
+        }
+        var test = App.focusable(h('div.btn', { text: 'Проверить' }), function () {
+            var url = App.ai.normalizeUrl(input.value);
+            if (url) check(url); else show('Введите адрес сервера', 'err');
+        });
+        var save = App.focusable(h('div.btn.red', { text: 'Сохранить' }), function () {
+            var url = App.ai.normalizeUrl(input.value);
+            App.ai.setServer(url);
+            input.value = url.replace(/^http:\/\//, '');
+            App.toast(url ? 'Адрес сохранён: ' + input.value : 'Домашний сервер отключён');
+            if (url) check(url); else show('');
+        });
+        this.el.appendChild(h('div.topbar', {}, [h('div.page-title', { text: 'Настройки' })]));
+        this.el.appendChild(h('div.set-head', { text: 'Домашний сервер' }));
+        this.el.appendChild(h('div.set-text', {
+            text: 'На домашнем сервере работает помощник «Диафильмы»: он улучшает через AI те диафильмы, которые вы выбрали в круговом меню просмотра. ' +
+                'Кадры ему присылает телевизор, к сайту помощник не обращается. Без сервера приложение работает как обычно.'
+        }));
+        this.el.appendChild(h('div.set-text', { text: 'Адрес сервера (порт 8766 можно не писать)' }));
+        this.el.appendChild(h('div.set-row', {}, [input, test, save]));
+        this.el.appendChild(status);
+
+        this.onKey = function (code, type) {
+            // «Стереть» в поле ввода — это правка текста, а не «Назад»
+            if (code === App.KEY.BACKSPACE && document.activeElement === input) return false;
+            if (App.isBack(code) && type === 'up') { App.router.pop(); return true; }
+            return false;
+        };
     }
 
     // =====================================================================
@@ -599,4 +692,5 @@
     App.HomeScreen = HomeScreen;
     App.CategoryScreen = CategoryScreen;
     App.SavedScreen = SavedScreen;
+    App.SettingsScreen = SettingsScreen;
 })();
